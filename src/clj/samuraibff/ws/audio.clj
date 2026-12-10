@@ -183,6 +183,7 @@
                   (case type
                     :samuraibff.stream-controls/invalid-controls (bad-request "invalid-stream-controls")
                     :samuraibff.ws/db-unavailable {:status 503 :body "db-unavailable"}
+                    ::grpc.client/replicas-full {:status 503 :body "realtime-capacity-exhausted"}
                     :samuraibff.ws/missing-tenant-id (ws.tenant/forbidden-response "missing-tenant-id")
                     :samuraibff.ws/unknown-session (ws.tenant/forbidden-response "unknown-session")
                     (throw e)))))))))))

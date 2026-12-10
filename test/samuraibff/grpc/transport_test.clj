@@ -2,7 +2,8 @@
   "Exercise the packaged gRPC transport and generated stubs over loopback TCP."
   (:require [clojure.test :refer [deftest is]]
             [integrant.core :as ig]
-            [samuraibff.grpc.client :as grpc])
+            [samuraibff.grpc.client :as grpc]
+            [samuraibff.grpc.discovery :as discovery])
   (:import (io.grpc EquivalentAddressGroup Metadata$Key Metadata NameResolver
                     NameResolver$ResolutionResult NameResolverProvider
                     NameResolverRegistry ServerInterceptor ServerInterceptors Status Status$Code)
@@ -16,7 +17,7 @@
 (defn- start-server!
   "Start a synthetic ASR server on loopback; record session headers and cancellation.
   When stall? is true, capability requests wait for their client deadline."
-  [id headers cancelled stall?]
+  [id headers cancelled stall? & [rejection]]
   (let [service
         (proxy [RealtimeASRGrpc$RealtimeASRImplBase] []
           (getCapabilities [_ response]
@@ -27,10 +28,12 @@
                                     (.build)))
               (.onCompleted response)))
           (stream [response]
-            (.onNext response (-> (AsrEvent/newBuilder)
-                                  (.setType AsrType/SESSION_ACCEPTED)
-                                  (.setServingInstanceId id)
-                                  (.build)))
+            (if rejection
+              (.onError response (-> Status/RESOURCE_EXHAUSTED (.withDescription rejection) (.asRuntimeException)))
+              (.onNext response (-> (AsrEvent/newBuilder)
+                                    (.setType AsrType/SESSION_ACCEPTED)
+                                    (.setServingInstanceId id)
+                                    (.build))))
             (reify StreamObserver
               (onNext [_ chunk]
                 (.onNext response (-> (AsrEvent/newBuilder)
@@ -105,27 +108,88 @@
         (stop-server! server)))))
 
 (defn- resolver-provider
-  "Return a test-only resolver exposing both loopback replicas to round_robin."
-  [servers]
-  (let [addresses (mapv #(EquivalentAddressGroup.
-                          (InetSocketAddress. "127.0.0.1" (.getPort %))) servers)]
-    (proxy [NameResolverProvider] []
-      (isAvailable [] true)
-      (priority [] 5)
-      (getDefaultScheme [] "transport-test")
-      (newNameResolver [uri _]
-        (when (= "transport-test" (.getScheme uri))
+  "Resolve the current loopback server set only on start or an explicit refresh."
+  [scheme servers refresh-count]
+  (proxy [NameResolverProvider] []
+    (isAvailable [] true)
+    (priority [] 5)
+    (getDefaultScheme [] scheme)
+    (newNameResolver [uri _]
+      (when (= scheme (.getScheme uri))
+        (let [listener* (atom nil)
+              publish! (fn []
+                         (let [addresses (mapv #(EquivalentAddressGroup.
+                                                 (InetSocketAddress. "127.0.0.1" (.getPort %))) @servers)]
+                           (.onResult @listener* (-> (NameResolver$ResolutionResult/newBuilder)
+                                                    (.setAddresses addresses) (.build)))))]
           (proxy [NameResolver] []
             (getServiceAuthority [] "loopback")
-            (start [listener]
-              (.onResult listener (-> (NameResolver$ResolutionResult/newBuilder)
-                                      (.setAddresses addresses) (.build))))
+            (start [listener] (reset! listener* listener) (publish!))
+            (refresh [] (swap! refresh-count inc) (publish!))
             (shutdown [] nil)))))))
+
+(deftest admission-exhaustion-is-specific-and-bounded
+  (doseq [[reason expected-attempts] [["REPLICA_FULL" 2] ["other" 1]]]
+    (let [headers (atom [])
+          server (start-server! "full" headers (promise) false reason)
+          client (component (str "127.0.0.1:" (.getPort server)))]
+      (try
+        (let [result (try
+                       (grpc/start-stream! (first (grpc/tracks client))
+                                           {:metadata {"x-session-id" "no-audio"}
+                                            :admission-max-attempts 2})
+                       (catch Exception e e))]
+          (is (= Status$Code/RESOURCE_EXHAUSTED (.getCode (Status/fromThrowable result))))
+          (is (= (when (= "REPLICA_FULL" reason) ::grpc/replicas-full) (:type (ex-data result))))
+          (is (= expected-attempts (count @headers))))
+        (finally
+          (ig/halt-key! :samuraibff/grpc-client client)
+          (stop-server! server))))))
+
+(deftest healthy-channel-discovers-a-replica-and-keeps-its-existing-stream
+  (let [[first-server second-server :as servers]
+        (mapv #(start-server! % (atom []) (promise) false) ["a" "b"])
+        members (atom [first-server])
+        refresh-count (atom 0)
+        factory (discovery/refreshing-factory (resolver-provider "dns" members refresh-count) 25)
+        client (with-redefs [discovery/dns-factory (constantly factory)]
+                 (component "dns:///members.test:50052"))
+        track (first (grpc/tracks client))]
+    (try
+      (let [event (promise)
+            stream (grpc/start-stream! track {:metadata {"x-session-id" "held"} :on-next #(deliver event %)})]
+        (try
+          (is (= "a" (:serving-instance-id stream)))
+          (swap! members conj second-server)
+          (is (= "b" (loop [remaining 80]
+                       (let [id (:provider-profile-id (grpc/get-capabilities track 1000))]
+                         (if (or (= id "b") (zero? remaining))
+                           id
+                           (do (Thread/sleep 25) (recur (dec remaining))))))))
+          ((:send! stream) (-> (AudioChunk/newBuilder) (.setSessionId "held") (.setSeq 9) (.build)))
+          (is (= "9" (some-> (deref event 1000 nil) .getText)))
+          (finally (grpc/close! stream))))
+      (reset! members [second-server])
+      ;; Allow two refreshes so the first publication after removal has completed.
+      (let [required (+ 2 @refresh-count)]
+        (loop [remaining 80]
+          (when (and (< @refresh-count required) (pos? remaining))
+            (Thread/sleep 25)
+            (recur (dec remaining))))
+        (is (>= @refresh-count required))
+        (is (= #{"b"} (set (repeatedly 8 #(:provider-profile-id (grpc/get-capabilities track 1000)))))))
+      (finally
+        (ig/halt-key! :samuraibff/grpc-client client)
+        (doseq [server servers] (stop-server! server))))
+    (let [after-halt @refresh-count]
+      (Thread/sleep 100)
+      (is (pos? after-halt))
+      (is (= after-halt @refresh-count)))))
 
 (deftest round-robin-service-provider-test
   (let [servers (mapv #(start-server! % (atom []) (promise) false) ["replica-a" "replica-b"])
         registry (NameResolverRegistry/getDefaultRegistry)
-        provider (resolver-provider servers)]
+        provider (resolver-provider "transport-test" (atom servers) (atom 0))]
     (.register registry provider)
     (try
       (let [client (component "transport-test:///replicas")
