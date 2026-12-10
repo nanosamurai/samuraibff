@@ -29,6 +29,7 @@
     samuraibff.auth.oidc-test
     samuraibff.auth.oidc-security-test
     samuraibff.auth.jwks-http-test
+    samuraibff.grpc.fanout-test
     samuraibff.grpc.transport-test
     samuraibff.http.auth-test
     samuraibff.http.auth-privacy-test

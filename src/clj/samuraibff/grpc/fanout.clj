@@ -73,6 +73,15 @@
      :active? active?
      :stream stream*}))
 
+(defn cancel!
+  "Cancel every active realtime track immediately during session teardown."
+  [{:keys [tracks]} reason]
+  (doseq [{:keys [input active? stream]} tracks]
+    (when (compare-and-set! active? true false)
+      (grpc/cancel! @stream reason))
+    (async/close! input))
+  nil)
+
 (defn start!
   "Start the selected operator-configured realtime tracks.
 
@@ -101,14 +110,18 @@
     (when-not (seq track-clients)
       (throw (ex-info "No realtime ASR tracks are selected" {})))
     {:tracks
-     (mapv
-      (fn [index track-client]
-        (start-track! track-client (zero? index) size
-                      (assoc metadata "x-rt-settings"
-                             (json/write-value-as-string (get realtime-settings (keyword (:id track-client)) {})))
-                      admission-options handlers))
-      (range)
-      track-clients)}))
+     (reduce
+      (fn [started track-client]
+        (try
+          (conj started
+                (start-track! track-client (empty? started) size
+                              (assoc metadata "x-rt-settings"
+                                     (json/write-value-as-string (get realtime-settings (keyword (:id track-client)) {})))
+                              admission-options handlers))
+          (catch Throwable t
+            (cancel! {:tracks started} "peer track admission failed")
+            (throw t))))
+      [] track-clients)}))
 
 (defn offer!
   "Offer one AudioChunk independently to every active realtime track.
@@ -130,14 +143,5 @@
   "Gracefully drain and half-close every active realtime request stream."
   [{:keys [tracks]}]
   (doseq [{:keys [input]} tracks]
-    (async/close! input))
-  nil)
-
-(defn cancel!
-  "Cancel every active realtime track immediately during session teardown."
-  [{:keys [tracks]} reason]
-  (doseq [{:keys [input active? stream]} tracks]
-    (when (compare-and-set! active? true false)
-      (grpc/cancel! @stream reason))
     (async/close! input))
   nil)
