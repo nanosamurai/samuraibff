@@ -13,7 +13,8 @@
    [clojure.string :as str]
    [jsonista.core :as json]
    [integrant.core :as ig]
-   [org.corfield.logging4j2 :as log])
+   [org.corfield.logging4j2 :as log]
+   [samuraibff.grpc.discovery :as discovery])
   (:import
    (io.grpc ClientInterceptor ManagedChannel ManagedChannelBuilder Metadata Metadata$Key Status)
    (io.grpc.stub MetadataUtils StreamObserver)
@@ -46,7 +47,8 @@
   Returns an open ManagedChannel instance."
   [addr]
   (let [target (if (str/includes? addr ":///") addr (str "dns:///" addr))]
-    (-> (ManagedChannelBuilder/forTarget target)
+    (-> (cond-> (ManagedChannelBuilder/forTarget target)
+          (str/starts-with? target "dns:///") (.nameResolverFactory (discovery/dns-factory)))
         (.defaultLoadBalancingPolicy "round_robin")
         (.usePlaintext)
         (.build))))
@@ -286,12 +288,16 @@
         (if-let [stream (:stream result)]
           (assoc stream :admission-attempts attempt)
           (let [throwable (:error result)]
-            (if (and (< attempt maximum) (replica-full? throwable))
+            (cond
+              (not (replica-full? throwable)) (throw throwable)
+              (= attempt maximum)
+              (throw (ex-info "Realtime admission capacity exhausted"
+                              {:type ::replicas-full :track id :attempts attempt} throwable))
+              :else
               (do
                 (log/info "Realtime replica full; trying next resolved endpoint"
                           {:track id :attempt attempt})
-                (recur (inc attempt)))
-              (throw throwable))))))))
+                (recur (inc attempt))))))))))
 
 (defn close!
   "Helper to close a previously opened realtime stream map returned by

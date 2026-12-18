@@ -135,13 +135,17 @@ Scrolling up pauses following until the reader returns near the bottom.
 **Highlight updates** flashes changed words without adding inline padding or
 negative margins, so enabling it preserves the text's natural line wrapping.
 
-Each configured address is resolved through gRPC DNS with `round_robin`.
+Each DNS-backed realtime track uses gRPC `round_robin`. The BFF asks its resolver
+for updated addresses every five seconds while the channel is active. The gRPC
+and JVM DNS caches can delay visibility beyond that interval. New calls can use
+new replicas while already admitted streams continue on their original replica.
 Before the BFF forwards audio it waits for the selected replica's
 `SESSION_ACCEPTED` response. An unadmitted `REPLICA_FULL` call is retried on a
 new RPC, bounded by `SAMURAIBFF_GRPC_ADMISSION_MAX_ATTEMPTS` (default `8`) and
 `SAMURAIBFF_GRPC_ADMISSION_TIMEOUT_MS` (default `3000`). Kubernetes should
 provide a headless Service and Compose should provide multi-address service
-DNS; the BFF never registers pod IPs itself.
+DNS. If every admission attempt receives `REPLICA_FULL`, the audio WebSocket
+handshake returns HTTP 503. Clients can back off and retry before sending audio.
 
 ## Related repositories / projects (nanosamur.ai)
 

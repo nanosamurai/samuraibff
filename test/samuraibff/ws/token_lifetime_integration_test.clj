@@ -205,6 +205,11 @@
                   now-s (quot (System/currentTimeMillis) 1000)]
               (assert-credential-transports http-base ws-base ws-registry store* (signed/token claims))
               (is (= 200 (rest-status http-base (signed/token claims))))
+              (testing "a full realtime track returns a retryable status before upgrade"
+                (with-redefs [registry/start-rt! (fn [& _]
+                                                  (throw (ex-info "full" {:type ::grpc/replicas-full})))]
+                  (is (= 503 (handshake-status (socket ws-base "/ws/audio" session-id
+                                                      (signed/token claims) :header))))))
               (testing "a valid token opens only sessions its principal may access"
                 (let [other-session (str (UUID/randomUUID))
                       colleague (store/principal-row {:tenant-id (:tenant_id token-principal)

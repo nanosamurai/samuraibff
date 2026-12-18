@@ -8,7 +8,7 @@ For the supported Community Edition Docker Compose setup, see the
 ## Prerequisites
 
 * Java + Clojure CLI tools (to run the backend)
-* Node.js 22.12 or newer (Node.js 24 recommended) + npm
+* Node.js 24.15+ on the 24.x line and npm. See [Electron prerequisites](electron.md#development) for other supported build versions.
 
 ## Backend (HTTP + WS) — dev
 

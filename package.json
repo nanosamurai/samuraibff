@@ -15,7 +15,11 @@
     "wait-on": "8.0.5"
   },
   "overrides": {
-    "@electron/get": "5.1.0"
+    "@electron/get": "5.1.0",
+    "app-builder-lib": {
+      "tar": "8.1.9",
+      "node-gyp": "13.2.0"
+    }
   },
   "dependencies": {
     "@js-joda/core": "3.2.0",

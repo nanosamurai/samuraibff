@@ -21,6 +21,10 @@ dependency pins and compatible transitive versions in `package-lock.json`,
 including nested copies. Validate with `npm ci`, `npm audit`, `npm test`, and
 `npm run ui:release`; keep the audit gate enabled.
 
+The `app-builder-lib` overrides keep Electron packaging on a patched `tar` 8
+release. Keep `node-gyp` on a version that supports its streaming extraction
+API. Remove the overrides once the upstream toolchain supplies both fixes.
+
 The repository ruleset for `master` must require all four checks before merge,
 require the branch to be up to date, and prevent routine bypass. Workflow
 triggers make checks run; the repository ruleset makes them merge

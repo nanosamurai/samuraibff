@@ -75,6 +75,18 @@
           (is (= ["qwen"] @canceled))
           (fanout/cancel! running "test complete"))))))
 
+(deftest failed-peer-admission-releases-already-admitted-tracks
+  (let [cancelled (promise)]
+    (with-redefs [grpc/get-capabilities (constantly {})
+                  grpc/start-stream! (fn [track _]
+                                       (if (= "full" (:id track))
+                                         (throw (ex-info "full" {:type ::grpc/replicas-full}))
+                                         {:track-id (:id track)}))
+                  grpc/cancel! (fn [stream _] (deliver cancelled (:track-id stream)))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"full"
+                            (fanout/start! {:tracks [{:id "available"} {:id "full"}]} {} {})))
+      (is (= "available" (deref cancelled 1000 ::timeout))))))
+
 (deftest selected-track-starts-without-unselected-peers-test
   (let [clients {:tracks [{:id "faster"} {:id "qwen"}]}
         started (atom [])]

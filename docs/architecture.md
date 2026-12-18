@@ -52,14 +52,18 @@ See README for the authoritative list.
 Operators register at most four tracks with
 `SAMURAIBFF_GRPC_REALTIME_TRACKS=track-id=host:port,...`. The BFF discovers
 each peer's fixed capabilities, then gives every track an independent bounded
-queue and bidirectional stream. One slow, failed, or overloaded track is
-canceled without stopping its peers.
+queue and bidirectional stream. After admission, one slow or failed track can
+be canceled while its peers continue. If opening a selected track fails during
+admission, the BFF cancels the streams it already opened for that request.
 
 Track addresses are normalized to `dns:///host:port`. Each track owns one
-long-lived gRPC channel configured with the built-in `round_robin` policy, not
-a channel or endpoint registry per pod. A Kubernetes headless Service or
-Docker Compose DNS returns the ready replica addresses; gRPC maintains the
-subchannels and selects one when each new stream RPC starts.
+long-lived gRPC channel with the built-in `round_robin` policy. A Kubernetes
+headless Service or Docker Compose service DNS publishes the replica addresses.
+The BFF asks each active channel's resolver to refresh every five seconds,
+including while existing connections are healthy. The normal gRPC and JVM
+DNS caches apply, so a change can take longer than one refresh interval.
+gRPC connects to new addresses and selects a ready subchannel for each new RPC.
+A reachable server can still be loading its model.
 
 Opening a stream is an explicit pre-audio operation. The BFF sends
 `x-session-id`, waits for `SESSION_ACCEPTED`, and only then returns the stream
@@ -72,7 +76,9 @@ are not retried.
 
 `SAMURAIBFF_GRPC_ADMISSION_TIMEOUT_MS` bounds one handshake (default `3000`)
 and `SAMURAIBFF_GRPC_ADMISSION_MAX_ATTEMPTS` bounds full-replica retries
-(default `8`). Set the latter at least as high as the largest expected replica
+(default `8`). If all attempts receive `REPLICA_FULL`, the audio WebSocket
+handshake returns HTTP 503 with body `realtime-capacity-exhausted`. The client
+can retry with backoff. Set the attempt limit at least as high as the largest expected replica
 count. These bounds are per BFF process; no capacity or tenant state is shared
 between BFF replicas.
 
