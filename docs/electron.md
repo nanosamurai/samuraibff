@@ -43,7 +43,7 @@ Electron offers Retry or Quit instead of switching to another origin.
 
 Prerequisites:
 
-* Node.js 22.12 or newer and npm; Node.js 24 is used in CI
+* Node.js 24.15+ on the 24.x line and npm, as used in CI. The native build tools also support 22.22.2+ on 22.x and 26 or newer.
 * a running SamuraiBFF backend
 
 Start a source-backed BFF, then run:
