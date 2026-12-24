@@ -56,8 +56,12 @@ queue and bidirectional stream. After admission, one slow or failed track can
 be canceled while its peers continue. If opening a selected track fails during
 admission, the BFF cancels the streams it already opened for that request.
 
-Track addresses are normalized to `dns:///host:port`. Each track owns one
-long-lived gRPC channel with the built-in `round_robin` policy. A Kubernetes
+Track addresses are normalized to `dns:///host:port`. Each track owns two
+long-lived gRPC channels with independent `round_robin` policies. One carries
+audio streams and the other handles capability checks. A capability check
+usually precedes every stream. A shared picker can send all checks to one
+of two replicas and every audio stream to the other. The BFF closes both
+channels on shutdown. A Kubernetes
 headless Service or Docker Compose service DNS publishes the replica addresses.
 The BFF asks each active channel's resolver to refresh every five seconds,
 including while existing connections are healthy. The normal gRPC and JVM

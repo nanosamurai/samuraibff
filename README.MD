@@ -135,8 +135,11 @@ Scrolling up pauses following until the reader returns near the bottom.
 **Highlight updates** flashes changed words without adding inline padding or
 negative margins, so enabling it preserves the text's natural line wrapping.
 
-Each DNS-backed realtime track uses gRPC `round_robin`. The BFF asks its resolver
-for updated addresses every five seconds while the channel is active. The gRPC
+Each DNS-backed realtime track uses separate gRPC `round_robin` channels for
+audio streams and capability checks. This lets new streams rotate among ready
+replicas independently of the pre-stream checks. Allow for two long-lived
+channels per track. The BFF asks each active channel's resolver for updated
+addresses every five seconds. The gRPC
 and JVM DNS caches can delay visibility beyond that interval. New calls can use
 new replicas while already admitted streams continue on their original replica.
 Before the BFF forwards audio it waits for the selected replica's
