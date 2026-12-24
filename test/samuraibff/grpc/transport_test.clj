@@ -146,6 +146,14 @@
           (ig/halt-key! :samuraibff/grpc-client client)
           (stop-server! server))))))
 
+(defn- admit-replica!
+  "Open and close one stream on the supplied test track and return its serving replica ID."
+  [track]
+  (let [stream (grpc/start-stream! track {:metadata {"x-session-id" "paired"}})]
+    (try
+      (:serving-instance-id stream)
+      (finally (grpc/close! stream)))))
+
 (deftest healthy-channel-discovers-a-replica-and-keeps-its-existing-stream
   (let [[first-server second-server :as servers]
         (mapv #(start-server! % (atom []) (promise) false) ["a" "b"])
@@ -162,7 +170,7 @@
           (is (= "a" (:serving-instance-id stream)))
           (swap! members conj second-server)
           (is (= "b" (loop [remaining 80]
-                       (let [id (:provider-profile-id (grpc/get-capabilities track 1000))]
+                       (let [id (admit-replica! track)]
                          (if (or (= id "b") (zero? remaining))
                            id
                            (do (Thread/sleep 25) (recur (dec remaining))))))))
@@ -177,7 +185,7 @@
             (Thread/sleep 25)
             (recur (dec remaining))))
         (is (>= @refresh-count required))
-        (is (= #{"b"} (set (repeatedly 8 #(:provider-profile-id (grpc/get-capabilities track 1000)))))))
+        (is (= #{"b"} (set (repeatedly 8 #(admit-replica! track))))))
       (finally
         (ig/halt-key! :samuraibff/grpc-client client)
         (doseq [server servers] (stop-server! server))))
@@ -202,7 +210,22 @@
                      (let [id (:provider-profile-id (grpc/get-capabilities track 3000))]
                        (Thread/sleep 25)
                        (recur (inc attempt) (conj seen id)))))))
-          (finally (ig/halt-key! :samuraibff/grpc-client client))))
+          (let [admit! #(admit-replica! track)]
+            (is (= #{"replica-a" "replica-b"}
+                   (loop [remaining 40 seen #{}]
+                     (if (or (= 2 (count seen)) (zero? remaining))
+                       seen
+                       (let [id (admit!)]
+                         (Thread/sleep 25)
+                         (recur (dec remaining) (conj seen id))))))
+                "Both stream transports must be ready before checking distribution")
+            (is (= {"replica-a" 4 "replica-b" 4}
+                   (frequencies (repeatedly 8 #(do (grpc/get-capabilities track 3000)
+                                                   (admit!)))))
+                "A capability check before every stream must not consume alternating audio turns"))
+          (finally (ig/halt-key! :samuraibff/grpc-client client)))
+        (is (.isTerminated (:channel track)))
+        (is (.isTerminated (:capability-channel track))))
       (finally
         (.deregister registry provider)
         (doseq [server servers] (stop-server! server))))))

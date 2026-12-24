@@ -111,28 +111,33 @@
   Configuration should contain `[:grpc :realtime-tracks]`; the legacy
   `[:grpc :rtservice-addr]` is accepted as a one-track fallback.
 
-  Returns `{:tracks [...]}` where each track contains its ID, address, channel,
-  asynchronous stub, and blocking capability-discovery stub."
+  Returns `{:tracks [...]}` with independent streaming and capability channels.
+  A capability RPC immediately precedes each stream. Sharing a round-robin
+  picker would send both calls to alternating replicas and pin audio to one."
   (let [track-definitions (configured-tracks config)
         track-clients
         (mapv
          (fn [{:keys [id address]}]
            (log/info "Registering realtime ASR track" {:track id :address address})
-           (let [channel (build-channel address)]
+           (let [channel (build-channel address)
+                 capability-channel (build-channel address)]
              {:id id
               :address address
               :channel channel
               :stub (RealtimeASRGrpc/newStub channel)
-              :blocking-stub (RealtimeASRGrpc/newBlockingStub channel)}))
+              :capability-channel capability-channel
+              :blocking-stub (RealtimeASRGrpc/newBlockingStub capability-channel)}))
          track-definitions)]
     {:tracks track-clients}))
 
 (defmethod ig/halt-key! :samuraibff/grpc-client [_ {:keys [tracks]}]
-  (doseq [{:keys [id channel]} tracks]
+  (doseq [{:keys [id channel capability-channel]} tracks
+          channel [channel capability-channel]]
     (when (instance? ManagedChannel channel)
       (try
         (.shutdown channel)
-        (.awaitTermination channel 5 TimeUnit/SECONDS)
+        (when-not (.awaitTermination channel 5 TimeUnit/SECONDS)
+          (.shutdownNow channel))
         (catch InterruptedException _
           (.shutdownNow channel)
           (.interrupt (Thread/currentThread)))
